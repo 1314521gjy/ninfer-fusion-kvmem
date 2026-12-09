@@ -59,4 +59,5 @@ target_link_libraries(ninfer_engine PRIVATE
   ninfer_text
   ninfer_xgrammar
   ninfer_media_decode)
+set_target_properties(ninfer_engine PROPERTIES LINK_INTERFACE_MULTIPLICITY 5)
 add_library(ninfer::engine ALIAS ninfer_engine)
