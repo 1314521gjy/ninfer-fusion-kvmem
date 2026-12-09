@@ -140,7 +140,7 @@ class Directory:
         return sum(file.payload_bytes for file in self.files)
 
     def to_json(self) -> dict:
-        return {
+        out = {
             "components": self.components,
             "objects": [obj.to_json() for obj in self.objects],
             "bindings": self.bindings,
@@ -148,8 +148,12 @@ class Directory:
             "files": [asdict(file) for file in self.files],
             "metadata": self.metadata,
             "provenance": self.provenance,
-            "identity": self.identity,
         }
+        # Omit an empty identity block: the engine validates the block whenever the key is
+        # present and rejects an empty one, while a missing key loads with empty ids.
+        if self.identity:
+            out["identity"] = self.identity
+        return out
 
 
 def validate_encoding(obj: ArtifactObject) -> None:
@@ -310,15 +314,17 @@ def parse_directory(value: object, *, entry_name: str | None = None) -> Director
         {"metadata", "provenance", "identity"},
         "directory",
     )
-    # Required where the engine requires it (src/artifact/schema.cpp parses `identity` with both
-    # members and no default). Kept required here too so a container this tooling writes cannot pass
-    # validation while being unloadable: the two parsers must agree on what a complete v3 is.
-    raw_identity = root["identity"]
-    identity = members(raw_identity, {"model_id", "weights_id"}, set(), "artifact identity")
-    for key in ("model_id", "weights_id"):
-        value_of = identity[key]
-        if not isinstance(value_of, str) or not value_of:
-            raise ArtifactError(f"artifact identity {key} must be a nonempty string")
+    # Agrees with src/artifact/schema.cpp: a container that carries no identity is accepted with
+    # empty ids (strictness belongs to the family loader), while a present identity block must
+    # carry both nonempty members.
+    if "identity" not in root:
+        identity = {}
+    else:
+        identity = members(root["identity"], {"model_id", "weights_id"}, set(), "artifact identity")
+        for key in ("model_id", "weights_id"):
+            value_of = identity[key]
+            if not isinstance(value_of, str) or not value_of:
+                raise ArtifactError(f"artifact identity {key} must be a nonempty string")
     files = _files(root["files"], entry_name)
     raw_objects = root["objects"]
     if not isinstance(raw_objects, list) or not raw_objects:

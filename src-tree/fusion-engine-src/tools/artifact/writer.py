@@ -132,10 +132,12 @@ class ArtifactWriter:
             "uses": list(uses),
             "metadata": {} if metadata is None else metadata,
             "provenance": {} if provenance is None else provenance,
-            # Required by parse_directory (and by the engine's schema.cpp): a v3 directory that does
-            # not say what it is fails validation rather than loading unlabelled.
-            "identity": {} if identity is None else identity,
         }
+        # Optional, matching src/artifact/schema.cpp: a container that carries no identity is
+        # accepted with empty ids (strictness belongs to the family loader), while a present
+        # identity block must be complete. Never write an empty block; the engine rejects it.
+        if identity:
+            description["identity"] = identity
         self.directory, encoded, self.payload_offset = layout_directory(
             self.path.name,
             description,
