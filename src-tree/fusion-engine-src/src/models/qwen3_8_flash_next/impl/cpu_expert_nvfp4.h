@@ -48,6 +48,12 @@
 #include <thread>
 #include <vector>
 
+#if defined(__GNUC__) || defined(__clang__)
+// This header is a wall of SSSE3/AVX2/AVX-VNNI intrinsics. GCC refuses to inline them at the default
+// -msse2 baseline ("target specific option mismatch"); MSVC has no such gate. Allow those ISAs here;
+// the runtime IsaFlags dispatch still decides which path actually executes.
+#pragma GCC target("ssse3", "avx2", "avxvnni")
+#endif
 #if defined(_MSC_VER)
 #include <intrin.h>  // __cpuidex: the one-shot isa self-attestation on the phase-II instr line
 #endif
@@ -482,8 +488,8 @@ struct QuantizedAct {
 }
 
 // Same spelling as ops/common/math.cuh:38 (the compiled branch: NINFER_SFU_SIGMOID_SILU is OFF),
-// transcribed to the host with std::expf. Kernel and oracle share this exact expression.
-[[nodiscard]] inline float silu_f32(float x) noexcept { return x / (1.0F + std::expf(-x)); }
+// transcribed to the host with std::exp. Kernel and oracle share this exact expression.
+[[nodiscard]] inline float silu_f32(float x) noexcept { return x / (1.0F + std::exp(-x)); }
 
 // ---- diagnostic section: oracles, references, metrics, probe runner (never on the hot path) -----
 

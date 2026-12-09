@@ -60,9 +60,12 @@ namespace {
 // in a fixed order (ReadOperation, WriteOperation, OtherOperation, ReadTransfer, WriteTransfer,
 // OtherTransfer). If the call fails we return 0 and the printed residual says so out loud, instead of
 // silently reporting "no disk reads".
+#ifdef _WIN32
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess();
 extern "C" __declspec(dllimport) int __stdcall GetProcessIoCounters(void* process, void* counters);
+#endif
 
+#ifdef _WIN32
 std::uint64_t process_read_transfer_bytes() {
     struct IoCounters {
         unsigned long long read_operation_count;
@@ -75,6 +78,11 @@ std::uint64_t process_read_transfer_bytes() {
     if (GetProcessIoCounters(GetCurrentProcess(), &counters) == 0) { return 0; }
     return static_cast<std::uint64_t>(counters.read_transfer_count);
 }
+#else
+// Non-Windows: the IO counter is instrumentation only. Returning 0 with process_io_query_ok() false
+// is the documented "the counter never worked" reading that the residual line says out loud.
+std::uint64_t process_read_transfer_bytes() { return 0; }
+#endif
 
 // R6 of block 1: the first run of the line below printed disk_mib=0.000 AND io_read_mib=0.000 in all
 // 404 windows, and those two zeros are indistinguishable -- "this window really read no disk" and
@@ -82,6 +90,7 @@ std::uint64_t process_read_transfer_bytes() {
 // itself succeeded, and the counter's value at the first window, which is what a positive control
 // needs to compare against (a run that is KNOWN to read storage, e.g. PIN=1 loading 63.3 GiB, must
 // move that baseline). Two zeros with an unproven instrument are not a reading.
+#ifdef _WIN32
 bool process_io_query_ok() {
     struct IoCounters {
         unsigned long long read_operation_count;
@@ -93,6 +102,9 @@ bool process_io_query_ok() {
     } counters{};
     return GetProcessIoCounters(GetCurrentProcess(), &counters) != 0;
 }
+#else
+bool process_io_query_ok() { return false; }
+#endif
 
 struct StageProfile {
     unsigned long long layers = 0;
