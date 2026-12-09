@@ -1,4 +1,4 @@
-﻿#include "models/qwen3_8_flash_next/impl/qsa_indexer_kernels.h"
+#include "models/qwen3_8_flash_next/impl/qsa_indexer_kernels.h"
 
 #include "core/device.h"
 #include "ops/common/memory.cuh"
@@ -7,11 +7,6 @@
 #include "ops/common/warp.cuh"
 
 #include <cub/device/device_segmented_radix_sort.cuh>
-#include <cub/device/device_topk.cuh>
-#include <cuda/__execution/determinism.h>
-#include <cuda/__execution/output_ordering.h>
-#include <cuda/__execution/require.h>
-#include <cuda/__stream/stream_ref.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
@@ -294,18 +289,51 @@ __global__ void publish_compact_selection_kernel(const std::int32_t* __restrict_
     }
 }
 
-auto topk_env(cudaStream_t stream) {
-    return cuda::std::execution::env(
-        cuda::stream_ref{stream},
-        cuda::execution::require(cuda::execution::determinism::not_guaranteed,
-                                 cuda::execution::output_ordering::unsorted));
-}
-
+// cub::DeviceTopK is not in this toolkit's CCCL (device_topk.cuh postdates it). Its contract
+// here: the k largest packed (key, value) pairs of one row, in any order -- the caller re-sorts
+// the kept set with bitonic_sort_512_descending. A descending segmented radix sort of the row
+// plus a prefix copy reproduces it exactly with the CCCL pieces this file already uses.
+// The temp buffer is laid out as [offsets][sorted keys][sorted values][sort scratch], each
+// segment 256-byte aligned per CUB guidance.
 cudaError_t topk_max_pairs(void* temp, std::size_t& temp_bytes, const std::uint64_t* keys_in,
                            std::uint64_t* keys_out, const std::int32_t* values_in,
                            std::int32_t* values_out, int num_items, int k, cudaStream_t stream) {
-    return cub::DeviceTopK::MaxPairs(temp, temp_bytes, keys_in, keys_out, values_in, values_out,
-                                     num_items, k, topk_env(stream));
+    const std::size_t offsets_bytes      = 2 * sizeof(std::int32_t);
+    const std::size_t keys_offset        = (offsets_bytes + 255u) & ~std::size_t{255};
+    const std::size_t sorted_keys_bytes  = sizeof(std::uint64_t) * static_cast<std::size_t>(num_items);
+    const std::size_t values_offset      = (keys_offset + sorted_keys_bytes + 255u) & ~std::size_t{255};
+    const std::size_t sorted_values_bytes = sizeof(std::int32_t) * static_cast<std::size_t>(num_items);
+    std::size_t cub_bytes                = 0;
+    const std::int32_t* probe_offsets =
+        reinterpret_cast<const std::int32_t*>(std::uintptr_t{0x1000});
+    cudaError_t status = cub::DeviceSegmentedRadixSort::SortPairsDescending(
+        nullptr, cub_bytes, keys_in, reinterpret_cast<std::uint64_t*>(std::uintptr_t{0x2000}),
+        values_in, reinterpret_cast<std::int32_t*>(std::uintptr_t{0x3000}), num_items, 1,
+        probe_offsets, probe_offsets + 1, 0, 64, stream);
+    if (status != cudaSuccess) { return status; }
+    const std::size_t cub_offset = (values_offset + sorted_values_bytes + 255u) & ~std::size_t{255};
+    const std::size_t required   = cub_offset + cub_bytes;
+    if (temp == nullptr) { temp_bytes = required; return cudaSuccess; }
+    if (temp_bytes < required) { return cudaErrorInvalidValue; }
+    temp_bytes                     = required;
+    auto* base                     = static_cast<std::uint8_t*>(temp);
+    auto* offsets                  = reinterpret_cast<std::int32_t*>(base);
+    auto* sorted_keys              = reinterpret_cast<std::uint64_t*>(base + keys_offset);
+    auto* sorted_values            = reinterpret_cast<std::int32_t*>(base + values_offset);
+    const std::int32_t host_offsets[2] = {0, num_items};
+    status = cudaMemcpy(offsets, host_offsets, offsets_bytes, cudaMemcpyHostToDevice);
+    if (status != cudaSuccess) { return status; }
+    std::size_t sort_bytes = cub_bytes;
+    status = cub::DeviceSegmentedRadixSort::SortPairsDescending(
+        base + cub_offset, sort_bytes, keys_in, sorted_keys, values_in, sorted_values,
+        num_items, 1, offsets, offsets + 1, 0, 64, stream);
+    if (status != cudaSuccess) { return status; }
+    const std::size_t keep = static_cast<std::size_t>(k < num_items ? k : num_items);
+    status = cudaMemcpyAsync(keys_out, sorted_keys, keep * sizeof(std::uint64_t),
+                             cudaMemcpyDeviceToDevice, stream);
+    if (status != cudaSuccess) { return status; }
+    return cudaMemcpyAsync(values_out, sorted_values, keep * sizeof(std::int32_t),
+                           cudaMemcpyDeviceToDevice, stream);
 }
 
 std::size_t topk_temp_bytes(int num_items, int k) {
