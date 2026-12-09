@@ -2,6 +2,9 @@
 
 FROM nvidia/cuda:13.1.2-devel-ubuntu24.04 AS build
 
+# Target CUDA architecture; upstream default (86) is preserved. Pass e.g.
+# --build-arg CUDA_ARCH=120a for RTX 50 series.
+ARG CUDA_ARCH=86
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
@@ -35,13 +38,14 @@ RUN --mount=type=cache,id=ninfer-build,target=/build,sharing=locked \
     && rsync --recursive --links --checksum --delete /src/ /build/src/ \
     && cmake -S /build/src -B "$build_dir" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH} \
         -DCMAKE_C_COMPILER_LAUNCHER=ccache \
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
         -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
         -DNINFER_BUILD_APPS=ON \
         -DBUILD_TESTING=OFF \
         -DNINFER_BUILD_BENCHMARKS=OFF \
-    && cmake --build "$build_dir" --parallel --target ninfer ninfer-serve \
+    && cmake --build "$build_dir" --parallel 8 --target ninfer ninfer-serve \
     && mkdir -p /out \
     && cp "$build_dir/apps/ninfer" "$build_dir/apps/ninfer-serve" /out/ \
     && ccache --show-stats

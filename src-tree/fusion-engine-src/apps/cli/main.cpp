@@ -327,6 +327,7 @@ constexpr unsigned long kExecutionSpeed = 0x1UL; // PROCESS_POWER_THROTTLING_EXE
 constexpr unsigned long kThrottlingVersion = 1;  // PROCESS_POWER_THROTTLING_CURRENT_VERSION
 
 const char* power_throttling_verdict() {
+#ifdef _WIN32
     PowerThrottlingState state{};
     state.version = kThrottlingVersion;
     if (GetProcessInformation(GetCurrentProcess(),
@@ -339,6 +340,9 @@ const char* power_throttling_verdict() {
     }
     if ((state.state_mask & kExecutionSpeed) != 0UL) { return "THROTTLED"; }
     return "NO_CONTROL";
+#else
+    return "UNSUPPORTED";
+#endif
 }
 
 bool power_exempt_requested() {
@@ -353,6 +357,7 @@ bool power_exempt_requested() {
 // is as throttling-sensitive as the decode path, so this must not wait for model construction.
 void apply_power_exemption_if_requested() {
     const bool requested = power_exempt_requested();
+#ifdef _WIN32
     if (!requested) {
         std::fprintf(stderr, "flash_next power_exempt=0 set=not_requested verdict=%s\n",
                      power_throttling_verdict());
@@ -368,6 +373,11 @@ void apply_power_exemption_if_requested() {
                               static_cast<DWORD>(sizeof(state))) != 0;
     std::fprintf(stderr, "flash_next power_exempt=1 set=%s verdict=%s\n", ok ? "SET_OK" : "SET_FAILED",
                  power_throttling_verdict());
+#else
+    // No Windows power throttling on this OS; the exemption is a no-op.
+    std::fprintf(stderr, "flash_next power_exempt=%d set=not_applicable verdict=%s\n",
+                 requested ? 1 : 0, power_throttling_verdict());
+#endif
 }
 
 } // namespace

@@ -10,25 +10,35 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninfer::models::qwen3_8_flash_next::detail {
 
 namespace {
 
-template <typename T>
-T checked_add(T a, T b) {
-    if (b > 0 && a > std::numeric_limits<T>::max() - b) {
+// Two-type templates: callers mix 64-bit literals (unsigned long long) with std::size_t, which are
+// distinct types on LP64 Linux though one type on LLP64 MSVC. Promote both operands to the common
+// type so deduction succeeds and the overflow check runs at the wider width.
+template <typename A, typename B>
+auto checked_add(A a, B b) {
+    using R = std::common_type_t<A, B>;
+    const R x = a;
+    const R y = b;
+    if (y > 0 && x > std::numeric_limits<R>::max() - y) {
         throw std::overflow_error("runtime plan: integer addition overflow");
     }
-    return a + b;
+    return x + y;
 }
 
-template <typename T>
-T checked_mul(T a, T b) {
-    if (a > 0 && b > 0 && a > std::numeric_limits<T>::max() / b) {
+template <typename A, typename B>
+auto checked_mul(A a, B b) {
+    using R = std::common_type_t<A, B>;
+    const R x = a;
+    const R y = b;
+    if (x > 0 && y > 0 && x > std::numeric_limits<R>::max() / y) {
         throw std::overflow_error("runtime plan: integer multiplication overflow");
     }
-    return a * b;
+    return x * y;
 }
 
 std::size_t checked_align_up_256(std::size_t bytes) {
